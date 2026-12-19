@@ -258,7 +258,7 @@
 
             tbody.replaceChildren();
             if (data.empty || !Array.isArray(data.rows) || data.rows.length === 0) {
-                tbody.appendChild(emptyRow(5, data.emptyText || ''));
+                tbody.appendChild(emptyRow(7, data.emptyText || ''));
                 return;
             }
 
@@ -293,15 +293,12 @@
                 metrics.appendChild(wrap);
                 tr.appendChild(metrics);
 
-                const seq = document.createElement('td');
-                seq.className = 'mono';
-                seq.textContent = row.seq || '—';
-                tr.appendChild(seq);
-
-                const rssi = document.createElement('td');
-                rssi.className = 'mono';
-                rssi.textContent = row.rssi || '—';
-                tr.appendChild(rssi);
+                ['boot_id', 'seq', 'interval', 'rssi'].forEach((key) => {
+                    const td = document.createElement('td');
+                    td.className = 'mono';
+                    td.textContent = row[key] ?? '—';
+                    tr.appendChild(td);
+                });
 
                 tbody.appendChild(tr);
             });
@@ -353,11 +350,20 @@
         const chartEmpty = document.getElementById('envChartEmpty');
         const gatewayFilter = document.getElementById('chartGatewayFilter');
         const nodeFilter = document.getElementById('chartNodeFilter');
+        const fromFilter = document.getElementById('chartFromFilter');
+        const toFilter = document.getElementById('chartToFilter');
+        const rangeApply = document.getElementById('chartRangeApply');
+        const rangeReset = document.getElementById('chartRangeReset');
         const showTemp = dashboardRoot.getAttribute('data-chart-temp') === '1';
         const showHum = dashboardRoot.getAttribute('data-chart-hum') === '1';
+        const defaultWindowMinutes = Number(dashboardRoot.getAttribute('data-chart-window')) || 30;
         let envChart = null;
         let chartSince = null;
+        let chartLive = true;
+        let chartFromBound = null;
         let chartFilterKey = '';
+        let appliedFrom = '';
+        let appliedTo = '';
 
         const colorFor = (gatewayId, nodeId) => {
             const key = `${gatewayId}|${nodeId}`;
@@ -366,6 +372,52 @@
                 hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
             }
             return palette[hash % palette.length];
+        };
+
+        const pad2 = (value) => String(value).padStart(2, '0');
+
+        const toLocalInputValue = (date) => {
+            if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+                return '';
+            }
+
+            return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+                + `T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+        };
+
+        const parseLocalInputValue = (value) => {
+            if (!value) {
+                return null;
+            }
+
+            const parsed = new Date(value);
+            return Number.isNaN(parsed.getTime()) ? null : parsed;
+        };
+
+        const formatDisplayDateTime = (value) => {
+            const date = value instanceof Date ? value : new Date(value);
+            if (Number.isNaN(date.getTime())) {
+                return '—';
+            }
+
+            return date.toLocaleString(undefined, {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+        };
+
+        const fillDefaultRangeInputs = () => {
+            const to = new Date();
+            const from = new Date(to.getTime() - (defaultWindowMinutes * 60 * 1000));
+            if (fromFilter) {
+                fromFilter.value = toLocalInputValue(from);
+            }
+            if (toFilter) {
+                toFilter.value = toLocalInputValue(to);
+            }
         };
 
         const syncNodeFilterOptions = () => {
@@ -394,6 +446,24 @@
                 envChart.data.datasets = [];
                 envChart.update('none');
             }
+        };
+
+        const updateChartSubtitle = (data = null) => {
+            const subtitle = dashboardRoot.querySelector('[data-bind="chartSubtitle"]');
+            if (!subtitle) {
+                return;
+            }
+
+            if (data?.customRange && data.from && data.to) {
+                const template = dashboardRoot.getAttribute('data-chart-subtitle-range') || ':from — :to';
+                subtitle.textContent = template
+                    .replace(':from', formatDisplayDateTime(data.from))
+                    .replace(':to', formatDisplayDateTime(data.to));
+                return;
+            }
+
+            subtitle.textContent = dashboardRoot.getAttribute('data-chart-subtitle-live')
+                || `Last ${defaultWindowMinutes} minutes`;
         };
 
         const ensureChart = (showTemperature, showHumidity) => {
@@ -459,9 +529,13 @@
             const lastValues = dashboardRoot.querySelector('[data-bind="chartLastValues"]');
             const note = dashboardRoot.querySelector('[data-bind="chartNote"]');
             const series = Array.isArray(data.series) ? data.series : [];
-            const incremental = Boolean(chartSince);
+            const incremental = Boolean(chartSince) && data.live !== false;
             const hasIncomingPoints = series.some((item) => (item.points || []).length > 0);
             const hasExistingPoints = Boolean(envChart?.data.datasets.some((dataset) => dataset.data.length > 0));
+
+            chartLive = data.live !== false;
+            chartFromBound = data.from ? new Date(data.from).getTime() : null;
+            updateChartSubtitle(data);
 
             if (chartEmpty) {
                 chartEmpty.hidden = hasIncomingPoints || hasExistingPoints;
@@ -476,8 +550,10 @@
                 return;
             }
 
-            const windowMs = (Number(data.windowMinutes) || 30) * 60 * 1000;
-            const cutoff = Date.now() - windowMs;
+            const windowMs = (Number(data.windowMinutes) || defaultWindowMinutes) * 60 * 1000;
+            const cutoff = Number.isFinite(chartFromBound)
+                ? chartFromBound
+                : (Date.now() - windowMs);
             const seen = new Set();
 
             series.forEach((item) => {
@@ -543,8 +619,10 @@
                 });
             }
 
-            if (data.latest) {
+            if (chartLive && data.latest) {
                 chartSince = data.latest;
+            } else {
+                chartSince = null;
             }
         };
 
@@ -587,12 +665,19 @@
                     if (nodeFilter?.value) {
                         params.set('node_id', nodeFilter.value);
                     }
-                    if (chartSince) {
+                    if (appliedFrom) {
+                        params.set('from', appliedFrom);
+                    }
+                    if (appliedTo) {
+                        params.set('to', appliedTo);
+                    }
+                    if (chartLive && chartSince) {
                         params.set('since', chartSince);
                     }
                     const query = params.toString();
                     return query ? `${chartUrl}?${query}` : chartUrl;
                 },
+                shouldPoll: () => chartLive,
             });
         }
 
@@ -601,9 +686,13 @@
         const randomIntervalMs = (minMs = 3000, maxMs = 7000) =>
             minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
 
-        const poll = async (widget) => {
+        const poll = async (widget, { force = false } = {}) => {
             const requestUrl = widget.buildUrl ? widget.buildUrl() : widget.url;
             if (stopped || document.hidden || !requestUrl || widget.inflight) {
+                return;
+            }
+
+            if (!force && typeof widget.shouldPoll === 'function' && !widget.shouldPoll()) {
                 return;
             }
 
@@ -660,26 +749,84 @@
 
         const chartWidget = pollers.find((widget) => widget.key === 'chart');
         if (chartWidget) {
-            poll(chartWidget);
+            poll(chartWidget, { force: true });
         }
 
-        const onChartFilterChange = () => {
-            const nextKey = `${gatewayFilter?.value || ''}|${nodeFilter?.value || ''}`;
-            if (nextKey === chartFilterKey) {
-                return;
-            }
-            chartFilterKey = nextKey;
+        const currentFilterKey = () =>
+            `${gatewayFilter?.value || ''}|${nodeFilter?.value || ''}|${appliedFrom}|${appliedTo}`;
+
+        const refreshChart = () => {
+            chartFilterKey = currentFilterKey();
             syncNodeFilterOptions();
             resetChart();
             if (chartWidget) {
-                poll(chartWidget);
+                poll(chartWidget, { force: true });
             }
         };
 
+        const onChartFilterChange = () => {
+            const nextKey = currentFilterKey();
+            if (nextKey === chartFilterKey) {
+                return;
+            }
+            refreshChart();
+        };
+
+        const applyChartRange = () => {
+            const fromValue = fromFilter?.value || '';
+            const toValue = toFilter?.value || '';
+
+            if (!fromValue && !toValue) {
+                appliedFrom = '';
+                appliedTo = '';
+                chartLive = true;
+                refreshChart();
+                return;
+            }
+
+            const fromDate = parseLocalInputValue(fromValue);
+            const toDate = parseLocalInputValue(toValue);
+            if (!fromDate || !toDate || fromDate >= toDate) {
+                const message = dashboardRoot.getAttribute('data-chart-range-invalid')
+                    || 'Choose a valid From/To range.';
+                window.alert(message);
+                return;
+            }
+
+            appliedFrom = fromDate.toISOString();
+            appliedTo = toDate.toISOString();
+            chartLive = (Date.now() - toDate.getTime()) <= 60 * 1000;
+            refreshChart();
+        };
+
+        const resetChartRange = () => {
+            appliedFrom = '';
+            appliedTo = '';
+            chartLive = true;
+            fillDefaultRangeInputs();
+            updateChartSubtitle(null);
+            refreshChart();
+        };
+
+        fillDefaultRangeInputs();
         gatewayFilter?.addEventListener('change', onChartFilterChange);
         nodeFilter?.addEventListener('change', onChartFilterChange);
+        rangeApply?.addEventListener('click', applyChartRange);
+        rangeReset?.addEventListener('click', resetChartRange);
+        fromFilter?.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                applyChartRange();
+            }
+        });
+        toFilter?.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                applyChartRange();
+            }
+        });
         syncNodeFilterOptions();
-        chartFilterKey = `${gatewayFilter?.value || ''}|${nodeFilter?.value || ''}`;
+        chartFilterKey = currentFilterKey();
 
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden && !stopped) {
@@ -746,7 +893,7 @@
             if (data.empty || !Array.isArray(data.rows) || data.rows.length === 0) {
                 const tr = document.createElement('tr');
                 const td = document.createElement('td');
-                td.colSpan = 8;
+                td.colSpan = 10;
                 const wrap = document.createElement('div');
                 wrap.className = 'empty-state';
                 const title = document.createElement('h3');
@@ -775,7 +922,7 @@
                 timeTd.append(timeMain, timeRel);
                 tr.appendChild(timeTd);
 
-                ['gateway_id', 'node_id', 'seq'].forEach((key) => {
+                ['gateway_id', 'node_id', 'boot_id', 'seq', 'interval'].forEach((key) => {
                     const td = document.createElement('td');
                     td.className = 'mono';
                     td.textContent = row[key] || '—';

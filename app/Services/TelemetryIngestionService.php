@@ -53,6 +53,8 @@ class TelemetryIngestionService
                 'battery' => $payload['battery'] ?? null,
                 'rssi' => $payload['rssi'] ?? null,
                 'snr' => $payload['snr'] ?? null,
+                'boot_id' => $payload['boot_id'] ?? null,
+                'interval' => $payload['interval'] ?? null,
                 'seq' => $seq,
             ]);
 
@@ -80,6 +82,7 @@ class TelemetryIngestionService
                 'level' => 'info',
                 'event' => 'telemetry_received',
                 'message' => 'Telemetry received from node '.$node->node_id
+                    .($telemetry->boot_id === null ? '' : ' boot_id='.$telemetry->boot_id)
                     .($seq === null ? '' : ' seq='.$seq)
                     .' ('.implode(', ', array_keys($metrics)).').',
             ]);

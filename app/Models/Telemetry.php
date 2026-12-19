@@ -22,6 +22,8 @@ class Telemetry extends Model
         'battery',
         'rssi',
         'snr',
+        'boot_id',
+        'interval',
         'seq',
     ];
 
@@ -36,6 +38,8 @@ class Telemetry extends Model
             'battery' => 'decimal:3',
             'snr' => 'decimal:2',
             'rssi' => 'integer',
+            'boot_id' => 'integer',
+            'interval' => 'integer',
             'seq' => 'integer',
         ];
     }

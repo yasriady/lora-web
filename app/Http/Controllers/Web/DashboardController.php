@@ -59,6 +59,8 @@ class DashboardController extends Controller
                     'node_id' => (string) $item->node_id,
                     'gateway_id' => (string) $item->gateway_id,
                     'metrics' => $metrics,
+                    'boot_id' => $item->boot_id,
+                    'interval' => $item->interval,
                     'seq' => $item->seq === null ? '—' : (string) $item->seq,
                     'rssi' => $item->rssi === null ? '—' : (string) $item->rssi,
                 ];
@@ -105,11 +107,17 @@ class DashboardController extends Controller
         $metrics = $this->enabledGraphMetrics();
         $windowMinutes = max(5, (int) config('lora.graph_window_minutes', 30));
         $maxNodes = max(1, (int) config('lora.graph_max_series', 8));
-        $from = now()->subMinutes($windowMinutes);
+        $range = $this->resolveChartTimeRange($request, $windowMinutes);
+        $from = $range['from'];
+        $to = $range['to'];
+        $live = $range['live'];
+        $customRange = $range['custom'];
 
         $gatewayId = $request->string('gateway_id')->toString();
         $nodeId = $request->string('node_id')->toString();
-        $since = $this->parseSince($request->string('since')->toString(), $from);
+        $since = $live
+            ? $this->parseSince($request->string('since')->toString(), $from)
+            : null;
 
         $pairs = $this->resolveChartNodePairs($gatewayId, $nodeId, $metrics, $from, $maxNodes);
         $truncated = (bool) ($pairs['truncated'] ?? false);
@@ -123,6 +131,7 @@ class DashboardController extends Controller
             $readings = TelemetryReading::query()
                 ->whereIn('metric_key', $metrics)
                 ->where('timestamp', '>=', $from)
+                ->where('timestamp', '<=', $to)
                 ->when($since, fn ($query) => $query->where('timestamp', '>', $since))
                 ->where(function ($query) use ($selected): void {
                     foreach ($selected as $index => $pair) {
@@ -177,11 +186,75 @@ class DashboardController extends Controller
             'enabled' => true,
             'truncated' => $truncated,
             'windowMinutes' => $windowMinutes,
+            'from' => $from->toIso8601String(),
+            'to' => $to->toIso8601String(),
+            'live' => $live,
+            'customRange' => $customRange,
             'metrics' => $metrics,
-            'latest' => $latest,
+            'latest' => $live ? $latest : null,
             'series' => $series,
             'options' => $this->chartFilterOptions(),
         ]);
+    }
+
+    /**
+     * @return array{from: Carbon, to: Carbon, live: bool, custom: bool}
+     */
+    private function resolveChartTimeRange(Request $request, int $windowMinutes): array
+    {
+        $maxRangeMinutes = max($windowMinutes, (int) config('lora.graph_max_range_minutes', 60 * 24 * 7));
+        $now = now();
+
+        $to = $this->parseOptionalDateTime($request->string('to')->toString()) ?? $now->copy();
+        if ($to->gt($now)) {
+            $to = $now->copy();
+        }
+
+        $from = $this->parseOptionalDateTime($request->string('from')->toString());
+        $custom = $from !== null || $request->string('to')->toString() !== '';
+
+        if ($from === null) {
+            $from = $to->copy()->subMinutes($windowMinutes);
+        }
+
+        if ($from->gte($to)) {
+            $from = $to->copy()->subMinutes($windowMinutes);
+        }
+
+        if ($from->diffInMinutes($to) > $maxRangeMinutes) {
+            $from = $to->copy()->subMinutes($maxRangeMinutes);
+        }
+
+        $live = ! $custom || $to->gte($now->copy()->subMinute());
+
+        if ($live) {
+            $to = $now->copy();
+            if (! $custom) {
+                $from = $to->copy()->subMinutes($windowMinutes);
+            } elseif ($from->gte($to)) {
+                $from = $to->copy()->subMinutes($windowMinutes);
+            }
+        }
+
+        return [
+            'from' => $from,
+            'to' => $to,
+            'live' => $live,
+            'custom' => $custom,
+        ];
+    }
+
+    private function parseOptionalDateTime(string $value): ?Carbon
+    {
+        if ($value === '') {
+            return null;
+        }
+
+        try {
+            return Carbon::parse($value);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**
@@ -310,7 +383,7 @@ class DashboardController extends Controller
     }
 
     /**
-     * Combine per-node sequence PDR for the given telemetry query.
+     * Combine PDR per gateway, node and boot session within the selected range.
      *
      * @param  \Illuminate\Database\Eloquent\Builder<Telemetry>  $query
      * @return array{received: int, expected: int, lost: int, ratio: float}|null
@@ -322,8 +395,10 @@ class DashboardController extends Controller
             ->whereNotNull('seq')
             ->orderBy('gateway_id')
             ->orderBy('node_id')
+            ->orderBy('boot_id')
             ->orderBy('timestamp')
-            ->select(['gateway_id', 'node_id', 'seq'])
+            ->orderBy('id')
+            ->select(['gateway_id', 'node_id', 'boot_id', 'seq'])
             ->toBase()
             ->cursor();
 
@@ -333,9 +408,9 @@ class DashboardController extends Controller
         $sequences = [];
 
         foreach ($rows as $row) {
-            $key = $row->gateway_id.'|'.$row->node_id;
+            $key = [$row->gateway_id, $row->node_id, $row->boot_id];
             if ($currentKey !== null && $key !== $currentKey) {
-                $this->addGroupPdr($sequences, $received, $expected);
+                $this->addGroupPdr($sequences, $received, $expected, $currentKey[2] === null);
                 $sequences = [];
             }
 
@@ -344,7 +419,7 @@ class DashboardController extends Controller
         }
 
         if ($currentKey !== null) {
-            $this->addGroupPdr($sequences, $received, $expected);
+            $this->addGroupPdr($sequences, $received, $expected, $currentKey[2] === null);
         }
 
         if ($expected <= 0) {
@@ -362,9 +437,9 @@ class DashboardController extends Controller
     /**
      * @param  list<int|string|null>  $sequences
      */
-    private function addGroupPdr(array $sequences, int &$received, int &$expected): void
+    private function addGroupPdr(array $sequences, int &$received, int &$expected, bool $inferResets): void
     {
-        $pdr = PacketDeliveryRatio::fromSequences($sequences);
+        $pdr = PacketDeliveryRatio::fromSequences($sequences, $inferResets);
         if ($pdr === null) {
             return;
         }
@@ -414,6 +489,7 @@ class DashboardController extends Controller
 
     public function telemetry(Request $request): View|JsonResponse
     {
+        $request->validate(['boot_id' => ['nullable', 'integer', 'min:1', 'max:4294967295']]);
         $query = Telemetry::query()->latest('timestamp');
 
         if ($search = $request->string('search')->toString()) {
@@ -429,6 +505,10 @@ class DashboardController extends Controller
 
         if ($request->filled('node_id')) {
             $query->where('node_id', $request->string('node_id')->toString());
+        }
+
+        if ($request->filled('boot_id')) {
+            $query->where('boot_id', $request->integer('boot_id'));
         }
 
         if ($request->filled('metric_key')) {
@@ -472,6 +552,8 @@ class DashboardController extends Controller
                         'relative' => $item->timestamp?->diffForHumans() ?? '',
                         'gateway_id' => (string) $item->gateway_id,
                         'node_id' => (string) $item->node_id,
+                        'boot_id' => $item->boot_id,
+                        'interval' => $item->interval,
                         'seq' => $item->seq === null ? '—' : (string) $item->seq,
                         'metrics' => $metrics,
                         'battery' => $item->battery === null ? '—' : (string) $item->battery,
@@ -499,7 +581,11 @@ class DashboardController extends Controller
 
     public function exportTelemetry(Request $request): StreamedResponse
     {
-        $query = TelemetryReading::query()->latest('timestamp');
+        $request->validate(['boot_id' => ['nullable', 'integer', 'min:1', 'max:4294967295']]);
+        $query = TelemetryReading::query()
+            ->with('telemetry:id,boot_id,seq,interval')
+            ->latest('timestamp')
+            ->orderByDesc('id');
 
         if ($search = $request->string('search')->toString()) {
             $query->where(function ($builder) use ($search): void {
@@ -517,6 +603,10 @@ class DashboardController extends Controller
             $query->where('node_id', $request->string('node_id')->toString());
         }
 
+        if ($request->filled('boot_id')) {
+            $query->whereHas('telemetry', fn ($q) => $q->where('boot_id', $request->integer('boot_id')));
+        }
+
         if ($request->filled('metric_key')) {
             $query->where('metric_key', $request->string('metric_key')->toString());
         }
@@ -525,7 +615,7 @@ class DashboardController extends Controller
 
         return response()->streamDownload(function () use ($query): void {
             $handle = fopen('php://output', 'w');
-            fputcsv($handle, ['timestamp', 'gateway_id', 'node_id', 'metric_key', 'metric_value', 'unit']);
+            fputcsv($handle, ['timestamp', 'gateway_id', 'node_id', 'metric_key', 'metric_value', 'unit', 'boot_id', 'seq', 'interval']);
 
             $query->chunk(500, function ($rows) use ($handle): void {
                 foreach ($rows as $row) {
@@ -536,6 +626,9 @@ class DashboardController extends Controller
                         $row->metric_key,
                         $row->metric_value,
                         $row->unit,
+                        $row->telemetry?->boot_id,
+                        $row->telemetry?->seq,
+                        $row->telemetry?->interval,
                     ]);
                 }
             });

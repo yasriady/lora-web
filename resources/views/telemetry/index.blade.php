@@ -28,6 +28,8 @@
             <option value="{{ $node->node_id }}" @selected(request('node_id') === $node->node_id)>{{ $node->node_id }}</option>
         @endforeach
     </select>
+    <input type="number" class="form-control" name="boot_id" value="{{ request('boot_id') }}"
+        min="1" max="4294967295" placeholder="Boot ID" aria-label="Boot ID" style="max-width:150px">
     <select class="form-select" name="metric_key" style="max-width:200px">
         <option value="">{{ __('ui.telemetry.all_metrics') }}</option>
         @foreach ($metricKeys as $metricKey)
@@ -35,7 +37,7 @@
         @endforeach
     </select>
     <button class="btn btn-soft" type="submit">{{ __('ui.filter') }}</button>
-    @if (request()->hasAny(['search', 'gateway_id', 'node_id', 'metric_key']))
+    @if (request()->hasAny(['search', 'gateway_id', 'node_id', 'boot_id', 'metric_key']))
         <a href="{{ route('telemetry.index') }}" class="btn btn-outline-secondary">{{ __('ui.reset') }}</a>
     @endif
 </form>
@@ -66,7 +68,9 @@
                     <th>{{ __('ui.telemetry.time') }}</th>
                     <th>{{ __('ui.nav.gateway') }}</th>
                     <th>{{ __('ui.nav.node') }}</th>
+                    <th>Boot ID</th>
                     <th>{{ __('ui.telemetry.seq') }}</th>
+                    <th>Interval (s)</th>
                     <th>{{ __('ui.telemetry.metrics') }}</th>
                     <th>{{ __('ui.telemetry.battery') }}</th>
                     <th>RSSI</th>
@@ -82,7 +86,9 @@
                         </td>
                         <td class="mono">{{ $item->gateway_id }}</td>
                         <td class="mono">{{ $item->node_id }}</td>
+                        <td class="mono">{{ $item->boot_id ?? '—' }}</td>
                         <td class="mono">{{ $item->seq ?? '—' }}</td>
+                        <td class="mono">{{ $item->interval ?? '—' }}</td>
                         <td>
                             <div class="d-flex flex-wrap gap-1">
                                 @forelse ($item->displayMetrics() as $key => $value)
@@ -98,7 +104,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="8">
+                        <td colspan="10">
                             <div class="empty-state">
                                 <h3>{{ __('ui.telemetry.empty_title') }}</h3>
                                 <p class="muted mb-0">{{ __('ui.telemetry.empty_body') }}</p>

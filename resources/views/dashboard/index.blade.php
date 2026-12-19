@@ -19,6 +19,9 @@
         data-chart-max="{{ (int) config('lora.graph_max_series', 8) }}"
         data-chart-empty="{{ __('ui.dashboard.chart_empty') }}"
         data-chart-truncated="{{ __('ui.dashboard.chart_truncated', ['count' => (int) config('lora.graph_max_series', 8)]) }}"
+        data-chart-subtitle-live="{{ __('ui.dashboard.chart_subtitle', ['minutes' => (int) config('lora.graph_window_minutes', 30)]) }}"
+        data-chart-subtitle-range="{{ __('ui.dashboard.chart_subtitle_range') }}"
+        data-chart-range-invalid="{{ __('ui.dashboard.chart_range_invalid') }}"
     @endif
 >
 <div class="status-strip" data-widget="kpis">
@@ -94,11 +97,33 @@
     <div class="panel-header chart-panel-header">
         <div>
             <h2 class="panel-title">{{ __('ui.dashboard.chart_title') }}</h2>
-            <div class="muted" style="font-size:12px;margin-top:4px;">
+            <div class="muted" style="font-size:12px;margin-top:4px;" data-bind="chartSubtitle">
                 {{ __('ui.dashboard.chart_subtitle', ['minutes' => (int) config('lora.graph_window_minutes', 30)]) }}
             </div>
         </div>
         <div class="chart-filters">
+            <label class="chart-range-field">
+                <span class="chart-range-label">{{ __('ui.dashboard.chart_from') }}</span>
+                <input
+                    type="datetime-local"
+                    id="chartFromFilter"
+                    class="form-control form-control-sm"
+                    step="60"
+                    aria-label="{{ __('ui.dashboard.chart_from') }}"
+                >
+            </label>
+            <label class="chart-range-field">
+                <span class="chart-range-label">{{ __('ui.dashboard.chart_to') }}</span>
+                <input
+                    type="datetime-local"
+                    id="chartToFilter"
+                    class="form-control form-control-sm"
+                    step="60"
+                    aria-label="{{ __('ui.dashboard.chart_to') }}"
+                >
+            </label>
+            <button type="button" id="chartRangeApply" class="btn btn-sm btn-primary">{{ __('ui.dashboard.chart_apply') }}</button>
+            <button type="button" id="chartRangeReset" class="btn btn-sm btn-soft">{{ __('ui.dashboard.chart_reset') }}</button>
             <select id="chartGatewayFilter" class="form-select form-select-sm" aria-label="{{ __('ui.nav.gateway') }}">
                 <option value="">{{ __('ui.dashboard.all_gateways') }}</option>
                 @foreach ($chartGateways as $gateway)
@@ -139,7 +164,9 @@
                         <th>{{ __('ui.dashboard.time') }}</th>
                         <th>{{ __('ui.nav.node') }}</th>
                         <th>{{ __('ui.telemetry.metrics') }}</th>
+                        <th>Boot ID</th>
                         <th>{{ __('ui.telemetry.seq') }}</th>
+                        <th>Interval (s)</th>
                         <th>RSSI</th>
                     </tr>
                 </thead>
@@ -158,12 +185,14 @@
                                     @endforeach
                                 </div>
                             </td>
+                            <td class="mono">{{ $item->boot_id ?? '—' }}</td>
                             <td class="mono">{{ $item->seq ?? '—' }}</td>
+                            <td class="mono">{{ $item->interval ?? '—' }}</td>
                             <td class="mono">{{ $item->rssi ?? '—' }}</td>
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="5">
+                            <td colspan="7">
                                 <div class="empty-state">
                                     <div class="muted">{{ __('ui.dashboard.no_telemetry') }}</div>
                                 </div>

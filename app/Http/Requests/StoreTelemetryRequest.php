@@ -15,6 +15,8 @@ class StoreTelemetryRequest extends FormRequest
      * @var list<string>
      */
     private const ENVELOPE_METRIC_KEYS = [
+        'boot_id',
+        'interval',
         'seq',
         'rssi',
         'snr',
@@ -79,6 +81,8 @@ class StoreTelemetryRequest extends FormRequest
             'battery' => ['nullable', 'numeric', 'between:0,10'],
             'rssi' => ['nullable', 'integer', 'between:-200,0'],
             'snr' => ['nullable', 'numeric', 'between:-50,50'],
+            'boot_id' => ['nullable', 'integer', 'min:1', 'max:4294967295'],
+            'interval' => ['nullable', 'integer', 'min:1', 'max:4294967295'],
             'seq' => ['nullable', 'integer', 'min:1', 'max:4294967295'],
             'metrics' => ['required', 'array', 'min:1'],
             'metrics.*' => ['numeric'],

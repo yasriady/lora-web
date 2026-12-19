@@ -7,13 +7,14 @@ class PacketDeliveryRatio
     /**
      * Estimate PDR from node TX sequence numbers in time order.
      *
-     * A decrease in seq is treated as a node reset (new session).
+     * Only infer resets from decreasing seq for legacy packets without boot_id.
+     * An explicit boot session may contain late arrivals in any order.
      * Duplicates in the same session count once.
      *
      * @param  iterable<int|string|null>  $sequences
      * @return array{received: int, expected: int, lost: int, ratio: float}|null
      */
-    public static function fromSequences(iterable $sequences): ?array
+    public static function fromSequences(iterable $sequences, bool $inferResets = true): ?array
     {
         $sessions = [];
         $current = [];
@@ -29,7 +30,7 @@ class PacketDeliveryRatio
                 continue;
             }
 
-            if ($previous !== null && $seq < $previous) {
+            if ($inferResets && $previous !== null && $seq < $previous) {
                 $sessions[] = $current;
                 $current = [];
             }

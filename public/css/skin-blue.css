@@ -848,11 +848,33 @@ ul.sidebar-menu,
     flex-wrap: wrap;
     gap: 8px;
     justify-content: flex-end;
+    align-items: flex-end;
 }
 
 .chart-filters .form-select {
     min-width: 160px;
     max-width: 240px;
+}
+
+.chart-range-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+}
+
+.chart-range-label {
+    font-size: 11px;
+    color: #777;
+    line-height: 1.2;
+}
+
+.chart-filters .form-control {
+    min-width: 170px;
+    max-width: 220px;
+    height: 31px;
+    padding: 4px 8px;
+    font-size: 12px;
 }
 
 .chart-meta {
